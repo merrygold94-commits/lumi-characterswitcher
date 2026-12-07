@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "name": "Spindle Character Auto Switcher",
+  "identifier": "spindle_character_auto_switcher",
+  "author": "User",
+  "description": "캐릭터별 대화 모델 + Loom 프리셋 + 요약 모델 자동 전환 확장",
+  "permissions": [
+    "generation"
+  ],
+  "entry_frontend": "index.js"
+}
