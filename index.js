@@ -67,8 +67,8 @@ export function setup(ctx) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => (s || "").replace(/\s+/g, "").toLowerCase();
 
+  // 동기/비동기 반환값 모두 안전하게 처리하는 프로필 조회
   async function getProfilesSafe() {
-    // 캐시가 있으면 즉시 반환하고 백그라운드에서 최신화
     let cachedList = null;
     try {
       const cached = JSON.parse(localStorage.getItem(CACHE_PROFILES_KEY) || "[]");
@@ -76,26 +76,30 @@ export function setup(ctx) {
     } catch (_) {}
 
     if (typeof ctx.connections?.list === "function") {
-      const fetchPromise = ctx.connections.list().then((apiList) => {
-        if (Array.isArray(apiList) && apiList.length > 0) {
-          try {
-            localStorage.setItem(CACHE_PROFILES_KEY, JSON.stringify(apiList));
-          } catch (_) {}
-          return apiList;
+      try {
+        const fetchPromise = Promise.resolve(ctx.connections.list())
+          .then((apiList) => {
+            if (Array.isArray(apiList) && apiList.length > 0) {
+              try {
+                localStorage.setItem(CACHE_PROFILES_KEY, JSON.stringify(apiList));
+              } catch (_) {}
+              return apiList;
+            }
+            return null;
+          })
+          .catch(() => null);
+
+        if (cachedList) {
+          void fetchPromise;
+          return cachedList;
         }
-        return null;
-      }).catch(() => null);
 
-      if (cachedList) {
-        void fetchPromise;
-        return cachedList;
-      }
-
-      const apiList = await Promise.race([
-        fetchPromise,
-        new Promise((resolve) => setTimeout(() => resolve(null), 800))
-      ]);
-      if (apiList) return apiList;
+        const apiList = await Promise.race([
+          fetchPromise,
+          new Promise((resolve) => setTimeout(() => resolve(null), 900))
+        ]);
+        if (apiList) return apiList;
+      } catch (_) {}
     }
 
     if (cachedList) return cachedList;
@@ -125,9 +129,8 @@ export function setup(ctx) {
     return scanned;
   }
 
-  // 상단 헤더 DOM에서 캐릭터 이름을 0ms 만에 즉시 추출
   function getHeaderCharacterNameFast() {
-    const headerLeaves = Array.from(document.querySelectorAll("header span, header div, header h1, header h2, nav span, div")).filter((el) => {
+    const headerLeaves = Array.from(document.querySelectorAll("header span, header div, header h1, header h2, nav span")).filter((el) => {
       if (el.closest("#spindle-cs-overlay, #spindle-cs-btn")) return false;
       if (el.children.length > 0) return false;
       const t = (el.textContent || "").trim();
@@ -147,7 +150,6 @@ export function setup(ctx) {
     return "";
   }
 
-  // 채팅방 진입 시 지연 없이 즉시 캐릭터 식별 (헤더 DOM 우선 + 짧은 API 보조)
   async function getCurrentCharacter(fastMode = false) {
     const domName = getHeaderCharacterNameFast();
     if (fastMode && domName) {
@@ -160,8 +162,8 @@ export function setup(ctx) {
     if (typeof ctx.state?.get === "function") {
       try {
         const active = await Promise.race([
-          ctx.state.get("chat.active"),
-          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 250 : 900))
+          Promise.resolve(ctx.state.get("chat.active")),
+          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 300 : 900))
         ]);
         if (active) {
           charId = active.characterId || active.character_id || "";
@@ -173,8 +175,8 @@ export function setup(ctx) {
     if (!charName && charId && typeof ctx.characters?.get === "function") {
       try {
         const ch = await Promise.race([
-          ctx.characters.get(charId),
-          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 250 : 800))
+          Promise.resolve(ctx.characters.get(charId)),
+          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 300 : 800))
         ]);
         if (ch?.name) charName = ch.name;
       } catch (_) {}
@@ -481,11 +483,11 @@ export function setup(ctx) {
     if (targetObj && targetObj.id) {
       try {
         if (typeof ctx.connections?.setActiveAcknowledged === "function") {
-          await ctx.connections.setActiveAcknowledged(targetObj.id);
+          await Promise.resolve(ctx.connections.setActiveAcknowledged(targetObj.id));
           return { ok: true, openedModal: false };
         }
         if (typeof ctx.connections?.setActive === "function") {
-          await ctx.connections.setActive(targetObj.id);
+          await Promise.resolve(ctx.connections.setActive(targetObj.id));
           return { ok: true, openedModal: false };
         }
       } catch (_) {}
@@ -759,11 +761,9 @@ export function setup(ctx) {
     }
   }
 
-  // 채팅방 진입 즉시 캐릭터 감지 및 적용 (대기 시간 제거)
   async function watchCharacterChange() {
     if (isApplying) return;
     if (!getBottomTextarea()) {
-      // 채팅방을 나가면 다음 재진입 시 다시 감지되도록 초기화
       lastAppliedCharKey = "";
       return;
     }
@@ -1271,18 +1271,18 @@ export function setup(ctx) {
 
   let timer = null;
   const observer = new MutationObserver(() => {
-    // 채팅방 진입 즉시 캐릭터 변경 감지 실행
-    void watchCharacterChange();
     clearTimeout(timer);
-    timer = setTimeout(injectIntoTopHeader, 80);
+    timer = setTimeout(() => {
+      injectIntoTopHeader();
+      void watchCharacterChange();
+    }, 220);
   });
 
   const pollTimer = setInterval(() => {
     void watchCharacterChange();
-  }, 250);
+  }, 700);
 
   injectIntoTopHeader();
-  void watchCharacterChange();
   observer.observe(document.body, { childList: true, subtree: true });
 
   window.__spindleCharSwitcherCleanup = () => {
