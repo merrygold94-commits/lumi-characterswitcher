@@ -67,7 +67,6 @@ export function setup(ctx) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => (s || "").replace(/\s+/g, "").toLowerCase();
 
-  // 프로필 목록 조회 (타임아웃 + 캐시 + localStorage 폴백)
   async function getProfilesSafe() {
     let apiList = null;
     if (typeof ctx.connections?.list === "function") {
@@ -116,7 +115,6 @@ export function setup(ctx) {
     return scanned;
   }
 
-  // 현재 채팅방 캐릭터 ID 및 이름 감지 (API + 상단 헤더 DOM 폴백)
   async function getCurrentCharacter() {
     let charId = "";
     let charName = "";
@@ -351,38 +349,45 @@ export function setup(ctx) {
 
     if (topButtons.length > 0) {
       triggerNativeTap(topButtons[topButtons.length - 1]);
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 14; i++) {
         await sleep(100);
-        if (isSettingsDrawerOpen()) return true;
+        if (isSettingsDrawerOpen()) {
+          // 설정창 슬라이드 애니메이션 및 탭 바 렌더링 완료 대기
+          await sleep(280);
+          return true;
+        }
       }
     }
     return false;
   }
 
   async function clickSettingsTopTab(tabLabel) {
-    const allLeaves = Array.from(document.querySelectorAll("*")).filter((el) => {
-      if (el.closest("#spindle-cs-overlay")) return false;
-      if (el.children.length > 0) return false;
-      return (el.textContent || "").trim() === tabLabel;
-    });
+    for (let retry = 0; retry < 4; retry++) {
+      const allLeaves = Array.from(document.querySelectorAll("*")).filter((el) => {
+        if (el.closest("#spindle-cs-overlay")) return false;
+        if (el.children.length > 0) return false;
+        return (el.textContent || "").trim() === tabLabel;
+      });
 
-    for (const leaf of allLeaves) {
-      const btn = leaf.closest("button, [role='tab'], [role='button']") || leaf;
-      const r = btn.getBoundingClientRect();
-      if (r.top >= 0 && r.top <= 135) {
-        let p = btn.parentElement;
-        while (p && p !== document.body) {
-          if (p.scrollWidth > p.clientWidth) {
-            p.scrollLeft = Math.max(0, btn.offsetLeft - 40);
-            break;
+      for (const leaf of allLeaves) {
+        const btn = leaf.closest("button, [role='tab'], [role='button']") || leaf;
+        const r = btn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top <= 145) {
+          let p = btn.parentElement;
+          while (p && p !== document.body) {
+            if (p.scrollWidth > p.clientWidth) {
+              p.scrollLeft = Math.max(0, btn.offsetLeft - 40);
+              break;
+            }
+            p = p.parentElement;
           }
-          p = p.parentElement;
+          await sleep(100);
+          triggerNativeTap(btn);
+          await sleep(450);
+          return true;
         }
-        await sleep(80);
-        triggerNativeTap(btn);
-        await sleep(380);
-        return true;
       }
+      await sleep(150);
     }
     return false;
   }
@@ -401,7 +406,7 @@ export function setup(ctx) {
         );
         if (opt) {
           setReactSelectValue(sel, opt.value);
-          await sleep(260);
+          await sleep(280);
           return true;
         }
       }
@@ -420,7 +425,7 @@ export function setup(ctx) {
       if (leafMatches.length > 0) {
         leafMatches.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
         triggerNativeTap(findClickableWrapper(leafMatches[0]));
-        await sleep(340);
+        await sleep(360);
         return true;
       }
 
@@ -559,70 +564,82 @@ export function setup(ctx) {
       );
       if (dedicatedLeaf) {
         triggerNativeTap(findClickableWrapper(dedicatedLeaf));
-        await sleep(340);
+        await sleep(380);
       }
     }
 
-    const selects = Array.from(document.querySelectorAll("select")).filter(
-      (s) => !s.closest("#spindle-cs-overlay")
-    );
-    for (const sel of selects) {
-      const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
-      if (opt) {
-        setReactSelectValue(sel, opt.value);
-        await sleep(260);
-        return true;
+    // 요약 탭 DOM이 늦게 마운트되는 경우 대비해 최대 6회 탐색
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const selects = Array.from(document.querySelectorAll("select")).filter(
+        (s) => !s.closest("#spindle-cs-overlay")
+      );
+      for (const sel of selects) {
+        const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
+        if (opt) {
+          setReactSelectValue(sel, opt.value);
+          await sleep(300);
+          return true;
+        }
       }
-    }
 
-    const lbl = Array.from(document.querySelectorAll("*")).find(
-      (el) => !el.closest("#spindle-cs-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
-    );
-    if (!lbl) return false;
+      const lbl = Array.from(document.querySelectorAll("*")).find(
+        (el) => !el.closest("#spindle-cs-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
+      );
 
-    lbl.scrollIntoView?.({ block: "center", inline: "nearest" });
-    await sleep(140);
-    const lblRect = lbl.getBoundingClientRect();
+      if (lbl) {
+        lbl.scrollIntoView?.({ block: "center", inline: "nearest" });
+        await sleep(160);
+        const lblRect = lbl.getBoundingClientRect();
 
-    const underElements = Array.from(document.querySelectorAll("*")).filter((el) => {
-      if (el.closest("#spindle-cs-overlay")) return false;
-      if (el === lbl || el.contains(lbl)) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 8 && r.height > 8 && r.top >= lblRect.bottom && r.top <= lblRect.bottom + 85;
-    });
+        const underElements = Array.from(document.querySelectorAll("*")).filter((el) => {
+          if (el.closest("#spindle-cs-overlay")) return false;
+          if (el === lbl || el.contains(lbl)) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 8 && r.height > 8 && r.top >= lblRect.bottom && r.top <= lblRect.bottom + 85;
+        });
 
-    if (underElements.length === 0) return false;
-    underElements.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+        if (underElements.length > 0) {
+          underElements.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+          const trigger = findClickableWrapper(underElements[0]);
+          if (trigger) {
+            if (norm(trigger.innerText || trigger.textContent || "").includes(kw)) {
+              return true;
+            }
 
-    const trigger = findClickableWrapper(underElements[0]);
-    if (!trigger) return false;
+            const beforeNodes = new Set(document.querySelectorAll("*"));
+            triggerNativeTap(trigger);
+            await sleep(300);
 
-    if (norm(trigger.innerText || trigger.textContent || "").includes(kw)) {
-      return true;
-    }
+            if (document.querySelectorAll("*").length === beforeNodes.size) {
+              const innerSvg = trigger.querySelector("svg:last-of-type") || underElements[0];
+              if (innerSvg) {
+                triggerNativeTap(innerSvg);
+                await sleep(260);
+              }
+            }
 
-    const beforeNodes = new Set(document.querySelectorAll("*"));
-    triggerNativeTap(trigger);
-    await sleep(280);
+            if (document.querySelectorAll("*").length === beforeNodes.size) {
+              trigger.focus?.();
+              for (const key of ["Enter", " ", "ArrowDown"]) {
+                trigger.dispatchEvent(new KeyboardEvent("keydown", { key, code: key === " " ? "Space" : key, bubbles: true }));
+                await sleep(150);
+                if (document.querySelectorAll("*").length > beforeNodes.size) break;
+              }
+            }
 
-    if (document.querySelectorAll("*").length === beforeNodes.size) {
-      const innerSvg = trigger.querySelector("svg:last-of-type") || underElements[0];
-      if (innerSvg) {
-        triggerNativeTap(innerSvg);
-        await sleep(240);
+            const picked = await pickFromOpenedSheet([profileName, profileModel], beforeNodes, trigger);
+            if (picked) {
+              await sleep(250);
+              return true;
+            }
+          }
+        }
       }
+
+      await sleep(160);
     }
 
-    if (document.querySelectorAll("*").length === beforeNodes.size) {
-      trigger.focus?.();
-      for (const key of ["Enter", " ", "ArrowDown"]) {
-        trigger.dispatchEvent(new KeyboardEvent("keydown", { key, code: key === " " ? "Space" : key, bubbles: true }));
-        await sleep(140);
-        if (document.querySelectorAll("*").length > beforeNodes.size) break;
-      }
-    }
-
-    return await pickFromOpenedSheet([profileName, profileModel], beforeNodes, trigger);
+    return false;
   }
 
   // 역순 적용: 1) 요약 모델 -> 2) 대화 모델 -> 3) 프리셋
@@ -644,6 +661,7 @@ export function setup(ctx) {
         }
         const okSum = await switchSummaryProfile(rule.summaryProfileName, rule.summaryProfileModel || "");
         status.push(`요약:${okSum ? rule.summaryProfileName : "실패"}`);
+        await sleep(200);
       }
 
       // 2단계: 대화 모델
@@ -695,7 +713,6 @@ export function setup(ctx) {
     }
   }
 
-  // 채팅방 캐릭터 변경 감지 루프
   async function watchCharacterChange() {
     if (isApplying) return;
     if (!getBottomTextarea()) return;
