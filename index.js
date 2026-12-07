@@ -8,9 +8,38 @@ export function setup(ctx) {
   const RULES_KEY = "spindle_char_rules_v1";
   const DEFAULT_RULE_KEY = "spindle_char_default_rule_v1";
   const CACHE_PROFILES_KEY = "spindle_char_profiles_cache_v1";
+  const LAST_STATE_KEY = "spindle_char_last_applied_v1";
 
   let isApplying = false;
-  let lastAppliedCharKey = "";
+
+  function loadLastApplied() {
+    try {
+      return JSON.parse(localStorage.getItem(LAST_STATE_KEY) || "null") || { charKey: "", sig: "" };
+    } catch (_) {
+      return { charKey: "", sig: "" };
+    }
+  }
+
+  function saveLastApplied(charKey, sig) {
+    try {
+      localStorage.setItem(LAST_STATE_KEY, JSON.stringify({ charKey, sig }));
+    } catch (_) {}
+  }
+
+  function clearLastApplied() {
+    try {
+      localStorage.removeItem(LAST_STATE_KEY);
+    } catch (_) {}
+  }
+
+  function buildRuleSignature(rule) {
+    if (!rule) return "";
+    return [
+      (rule.chatProfileName || "").trim(),
+      (rule.presetName || "").trim(),
+      (rule.summaryProfileName || "").trim()
+    ].join("|");
+  }
 
   function loadRules() {
     try {
@@ -67,7 +96,6 @@ export function setup(ctx) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => (s || "").replace(/\s+/g, "").toLowerCase();
 
-  // 동기/비동기 반환값 모두 안전하게 처리하는 프로필 조회
   async function getProfilesSafe() {
     let cachedList = null;
     try {
@@ -695,7 +723,7 @@ export function setup(ctx) {
     return false;
   }
 
-  async function applyCharacterRule(displayTitle, rule) {
+  async function applyCharacterRule(displayTitle, rule, charKey = "") {
     if (!rule || (!rule.chatProfileName && !rule.presetName && !rule.summaryProfileName)) return;
     if (isApplying) return;
     isApplying = true;
@@ -753,6 +781,7 @@ export function setup(ctx) {
         else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
       }
 
+      saveLastApplied(charKey, buildRuleSignature(rule));
       showToast(`✅ [${displayTitle}] ${status.join(" · ")}`, 3800);
     } catch (err) {
       showToast(`❌ 전환 실패: ${err?.message || err}`);
@@ -761,31 +790,37 @@ export function setup(ctx) {
     }
   }
 
+  // 같은 채팅방(또는 이미 동일한 세팅이 적용된 방) 재입장 시 건너뜀
   async function watchCharacterChange() {
     if (isApplying) return;
-    if (!getBottomTextarea()) {
-      lastAppliedCharKey = "";
-      return;
-    }
+    if (!getBottomTextarea()) return;
 
     const { charId, charName } = await getCurrentCharacter(true);
     const key = charId || norm(charName);
-    if (!key || key === lastAppliedCharKey) return;
-    lastAppliedCharKey = key;
+    if (!key) return;
 
     const rules = loadRules();
     const matched =
       (charId && rules[charId]) ||
       Object.values(rules).find((r) => charName && norm(r.charName) === norm(charName));
 
-    if (matched) {
-      await applyCharacterRule(matched.charName || charName, matched);
+    const targetRule = matched || loadDefaultRule();
+    if (!targetRule || (!targetRule.chatProfileName && !targetRule.presetName && !targetRule.summaryProfileName)) {
       return;
     }
 
-    const defRule = loadDefaultRule();
-    if (defRule && (defRule.chatProfileName || defRule.presetName || defRule.summaryProfileName)) {
-      await applyCharacterRule(`${charName || "기본"} (기본값)`, defRule);
+    const nextSig = buildRuleSignature(targetRule);
+    const prev = loadLastApplied();
+
+    // 방을 나갔다 다시 들어와도 같은 캐릭터이거나 세팅 조합이 완전히 같으면 실행 생략
+    if (prev.charKey === key || (prev.sig && prev.sig === nextSig)) {
+      return;
+    }
+
+    if (matched) {
+      await applyCharacterRule(matched.charName || charName, matched, key);
+    } else {
+      await applyCharacterRule(`${charName || "기본"} (기본값)`, targetRule, key);
     }
   }
 
@@ -929,7 +964,7 @@ export function setup(ctx) {
         </div>
 
         <div style="font-size:12px; color:#9ca3af; line-height:1.45;">
-          캐릭터 채팅방에 들어가면 지정된 <b>요약 모델 · 대화 모델 · 프리셋</b> 순으로 자동 전환됩니다.
+          캐릭터 채팅방에 들어가면 지정된 <b>요약 모델 · 대화 모델 · 프리셋</b> 순으로 자동 전환됩니다. (같은 방 재입장 시에는 건너뜁니다)
         </div>
 
         <div class="scs-box" style="border-color: rgba(139,92,246,0.35);">
@@ -1041,12 +1076,13 @@ export function setup(ctx) {
         `;
         row.querySelector(".scs-run-btn").addEventListener("click", async () => {
           overlay.style.display = "none";
-          await applyCharacterRule(rule.charName, rule);
+          await applyCharacterRule(rule.charName, rule, key);
         });
         row.querySelector(".scs-del-btn").addEventListener("click", () => {
           const cur = loadRules();
           delete cur[key];
           saveRules(cur);
+          clearLastApplied();
           renderList();
         });
         box.appendChild(row);
@@ -1086,6 +1122,7 @@ export function setup(ctx) {
         summaryProfileModel: sumObj?.model || ""
       };
       saveRules(rules);
+      clearLastApplied();
       renderList();
       showToast(`💾 [${charName}] 설정이 저장되었습니다!`);
     });
@@ -1104,6 +1141,7 @@ export function setup(ctx) {
         summaryProfileName,
         summaryProfileModel: sumObj?.model || ""
       });
+      clearLastApplied();
       showToast("💾 미등록 캐릭터 기본값이 저장되었습니다.");
     });
 
