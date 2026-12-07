@@ -352,7 +352,6 @@ export function setup(ctx) {
       for (let i = 0; i < 14; i++) {
         await sleep(100);
         if (isSettingsDrawerOpen()) {
-          // 설정창 슬라이드 애니메이션 및 탭 바 렌더링 완료 대기
           await sleep(280);
           return true;
         }
@@ -396,13 +395,13 @@ export function setup(ctx) {
     const kws = keywords.map(norm).filter(Boolean);
     if (kws.length === 0) return false;
 
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
       const selects = Array.from(document.querySelectorAll("select")).filter(
         (s) => !s.closest("#spindle-cs-overlay")
       );
       for (const sel of selects) {
         const opt = Array.from(sel.options).find((o) =>
-          kws.some((kw) => norm(o.text).includes(kw))
+          kws.some((kw) => norm(o.text).includes(kw) || norm(o.value).includes(kw))
         );
         if (opt) {
           setReactSelectValue(sel, opt.value);
@@ -411,7 +410,8 @@ export function setup(ctx) {
         }
       }
 
-      const leafMatches = Array.from(document.querySelectorAll("*")).filter((el) => {
+      // 1순위: 새로 생긴 노드([role="option"], 팝업/드롭다운/모달 항목) 중 키워드 일치
+      const newMatches = Array.from(document.querySelectorAll("*")).filter((el) => {
         if (el.closest("#spindle-cs-overlay")) return false;
         if (triggerEl && (el === triggerEl || triggerEl.contains(el))) return false;
         if (beforeNodes.has(el)) return false;
@@ -422,9 +422,29 @@ export function setup(ctx) {
         return kws.some((kw) => txt.includes(kw));
       });
 
-      if (leafMatches.length > 0) {
-        leafMatches.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
-        triggerNativeTap(findClickableWrapper(leafMatches[0]));
+      if (newMatches.length > 0) {
+        newMatches.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
+        triggerNativeTap(findClickableWrapper(newMatches[0]));
+        await sleep(360);
+        return true;
+      }
+
+      // 2순위: 기존 DOM이라도 [role="option"]이거나 팝오버/리스트박스 내에 있는 항목
+      const optionMatches = Array.from(
+        document.querySelectorAll("[role='option'], [role='listbox'] *, [data-radix-popper-content-wrapper] *")
+      ).filter((el) => {
+        if (el.closest("#spindle-cs-overlay")) return false;
+        if (triggerEl && (el === triggerEl || triggerEl.contains(el))) return false;
+        if (el.children.length > 0) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const txt = norm(el.textContent || "");
+        return kws.some((kw) => txt.includes(kw));
+      });
+
+      if (optionMatches.length > 0) {
+        optionMatches.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
+        triggerNativeTap(findClickableWrapper(optionMatches[0]));
         await sleep(360);
         return true;
       }
@@ -434,7 +454,6 @@ export function setup(ctx) {
     return false;
   }
 
-  // 대화 연결 모델 전환 (API 우선 + 설정 '연결' 탭 UI 폴백)
   async function switchChatProfile(profileName, profileModel, profiles, alreadyOpened) {
     if (!profileName || !profileName.trim()) return { ok: true, skipped: true, openedModal: false };
     const kw = norm(profileName);
@@ -475,7 +494,6 @@ export function setup(ctx) {
     return { ok: false, openedModal: openedByUs };
   }
 
-  // Loom 프리셋 전환 (2중 검증)
   async function switchLoomPreset(presetName) {
     if (!presetName || !presetName.trim()) return null;
     const tabOk = await clickSettingsTopTab("프리셋");
@@ -545,22 +563,32 @@ export function setup(ctx) {
     return ok;
   }
 
-  // 요약 전용 연결 프로필 전환
+  // 요약 전용 연결 프로필 전환 (라벨/드롭다운 탐색 및 매칭 강화)
   async function switchSummaryProfile(profileName, profileModel) {
     if (!profileName || !profileName.trim()) return null;
     const tabOk = await clickSettingsTopTab("요약");
     if (!tabOk) return false;
 
     const kw = norm(profileName);
+    const modelKw = norm(profileModel);
+    const searchKws = [profileName, profileModel].filter(Boolean);
 
-    const hasConnLabel = () =>
-      Array.from(document.querySelectorAll("*")).some(
-        (el) => !el.closest("#spindle-cs-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
-      );
+    const labelRegex = /^(연결\s*프로필|요약\s*프로필|요약\s*모델|연결\s*모델|프로필|모델)$/;
+    const findSummaryLabel = () =>
+      Array.from(document.querySelectorAll("*")).find((el) => {
+        if (el.closest("#spindle-cs-overlay")) return false;
+        if (el.children.length > 0) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0 || r.top < 90) return false;
+        return labelRegex.test((el.textContent || "").trim());
+      });
 
-    if (!hasConnLabel()) {
+    if (!findSummaryLabel()) {
       const dedicatedLeaf = Array.from(document.querySelectorAll("*")).find(
-        (el) => !el.closest("#spindle-cs-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "전용 연결"
+        (el) =>
+          !el.closest("#spindle-cs-overlay") &&
+          el.children.length === 0 &&
+          /전용\s*연결|커스텀\s*연결|별도\s*연결/.test((el.textContent || "").trim())
       );
       if (dedicatedLeaf) {
         triggerNativeTap(findClickableWrapper(dedicatedLeaf));
@@ -568,13 +596,17 @@ export function setup(ctx) {
       }
     }
 
-    // 요약 탭 DOM이 늦게 마운트되는 경우 대비해 최대 6회 탐색
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 7; attempt++) {
+      // 1) 네이티브 <select> 확인
       const selects = Array.from(document.querySelectorAll("select")).filter(
         (s) => !s.closest("#spindle-cs-overlay")
       );
       for (const sel of selects) {
-        const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
+        const opt = Array.from(sel.options).find((o) => {
+          const ot = norm(o.text);
+          const ov = norm(o.value);
+          return (kw && (ot.includes(kw) || ov.includes(kw))) || (modelKw && (ot.includes(modelKw) || ov.includes(modelKw)));
+        });
         if (opt) {
           setReactSelectValue(sel, opt.value);
           await sleep(300);
@@ -582,10 +614,8 @@ export function setup(ctx) {
         }
       }
 
-      const lbl = Array.from(document.querySelectorAll("*")).find(
-        (el) => !el.closest("#spindle-cs-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
-      );
-
+      // 2) 라벨 아래 드롭다운/버튼 트리거 찾기
+      const lbl = findSummaryLabel();
       if (lbl) {
         lbl.scrollIntoView?.({ block: "center", inline: "nearest" });
         await sleep(160);
@@ -595,43 +625,48 @@ export function setup(ctx) {
           if (el.closest("#spindle-cs-overlay")) return false;
           if (el === lbl || el.contains(lbl)) return false;
           const r = el.getBoundingClientRect();
-          return r.width > 8 && r.height > 8 && r.top >= lblRect.bottom && r.top <= lblRect.bottom + 85;
+          return (
+            r.width >= 24 &&
+            r.height >= 16 &&
+            r.top >= lblRect.bottom - 4 &&
+            r.top <= lblRect.bottom + 110
+          );
         });
 
         if (underElements.length > 0) {
           underElements.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-          const trigger = findClickableWrapper(underElements[0]);
-          if (trigger) {
-            if (norm(trigger.innerText || trigger.textContent || "").includes(kw)) {
-              return true;
-            }
+          const trigger = findClickableWrapper(underElements[0]) || underElements[0];
 
-            const beforeNodes = new Set(document.querySelectorAll("*"));
-            triggerNativeTap(trigger);
-            await sleep(300);
+          const curTxt = norm(trigger.innerText || trigger.textContent || "");
+          if ((kw && curTxt.includes(kw)) || (modelKw && curTxt.includes(modelKw))) {
+            return true;
+          }
 
-            if (document.querySelectorAll("*").length === beforeNodes.size) {
-              const innerSvg = trigger.querySelector("svg:last-of-type") || underElements[0];
-              if (innerSvg) {
-                triggerNativeTap(innerSvg);
-                await sleep(260);
-              }
-            }
+          const beforeNodes = new Set(document.querySelectorAll("*"));
+          triggerNativeTap(trigger);
+          await sleep(320);
 
-            if (document.querySelectorAll("*").length === beforeNodes.size) {
-              trigger.focus?.();
-              for (const key of ["Enter", " ", "ArrowDown"]) {
-                trigger.dispatchEvent(new KeyboardEvent("keydown", { key, code: key === " " ? "Space" : key, bubbles: true }));
-                await sleep(150);
-                if (document.querySelectorAll("*").length > beforeNodes.size) break;
-              }
+          if (document.querySelectorAll("*").length === beforeNodes.size) {
+            const innerBtn = trigger.querySelector("button, [role='combobox'], svg") || underElements[0];
+            if (innerBtn) {
+              triggerNativeTap(innerBtn);
+              await sleep(280);
             }
+          }
 
-            const picked = await pickFromOpenedSheet([profileName, profileModel], beforeNodes, trigger);
-            if (picked) {
-              await sleep(250);
-              return true;
+          if (document.querySelectorAll("*").length === beforeNodes.size) {
+            trigger.focus?.();
+            for (const key of ["Enter", " ", "ArrowDown"]) {
+              trigger.dispatchEvent(new KeyboardEvent("keydown", { key, code: key === " " ? "Space" : key, bubbles: true }));
+              await sleep(150);
+              if (document.querySelectorAll("*").length > beforeNodes.size) break;
             }
+          }
+
+          const picked = await pickFromOpenedSheet(searchKws, beforeNodes, trigger);
+          if (picked) {
+            await sleep(260);
+            return true;
           }
         }
       }
@@ -686,7 +721,6 @@ export function setup(ctx) {
         await sleep(400);
       }
 
-      // 설정 저장 완료 대기 후 창 닫기
       await sleep(250);
       if (openedByUs) {
         const closeBtn = Array.from(document.querySelectorAll("button")).find((btn) => {
