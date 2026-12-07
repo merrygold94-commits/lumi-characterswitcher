@@ -144,7 +144,6 @@ export function setup(ctx) {
       } catch (_) {}
     }
 
-    // API에서 못 가져왔을 때 상단 좌측 헤더의 캐릭터 이름 텍스트 추출
     if (!charName) {
       const headerLeaves = Array.from(document.querySelectorAll("*")).filter((el) => {
         if (el.closest("#spindle-cs-overlay, #spindle-cs-btn")) return false;
@@ -430,12 +429,11 @@ export function setup(ctx) {
     return false;
   }
 
-  // 1) 대화 연결 모델 전환 (API 우선 + 설정 '연결' 탭 UI 폴백)
-  async function switchChatProfile(profileName, profileModel, profiles) {
-    if (!profileName || !profileName.trim()) return { ok: true, skipped: true };
+  // 대화 연결 모델 전환 (API 우선 + 설정 '연결' 탭 UI 폴백)
+  async function switchChatProfile(profileName, profileModel, profiles, alreadyOpened) {
+    if (!profileName || !profileName.trim()) return { ok: true, skipped: true, openedModal: false };
     const kw = norm(profileName);
 
-    // 1순위: Spindle API 직접 전환
     const targetObj = profiles.find((p) => norm(p.name) === kw || norm(p.name).includes(kw));
     if (targetObj && targetObj.id) {
       try {
@@ -450,8 +448,7 @@ export function setup(ctx) {
       } catch (_) {}
     }
 
-    // 2순위: 설정창 '연결' 탭 UI로 직접 선택
-    const openedByUs = await ensureSettingsModalOpen();
+    const openedByUs = alreadyOpened ? false : await ensureSettingsModalOpen();
     const tabOk = await clickSettingsTopTab("연결");
     if (!tabOk) return { ok: false, openedModal: openedByUs };
 
@@ -473,7 +470,7 @@ export function setup(ctx) {
     return { ok: false, openedModal: openedByUs };
   }
 
-  // 2) Loom 프리셋 전환 (유저 -> 커스텀 전환 시 React 상태 복원 방지를 위해 2중 검증)
+  // Loom 프리셋 전환 (2중 검증)
   async function switchLoomPreset(presetName) {
     if (!presetName || !presetName.trim()) return null;
     const tabOk = await clickSettingsTopTab("프리셋");
@@ -495,15 +492,14 @@ export function setup(ctx) {
             if (sel.value === targetOpt.value) return true;
 
             setReactSelectValue(sel, targetOpt.value);
-            await sleep(350);
+            await sleep(380);
 
-            // React가 이전 값으로 되돌렸는지 2차 확인 후 필요 시 재적용
             if (sel.value !== targetOpt.value) {
               setReactSelectValue(sel, targetOpt.value);
-              await sleep(350);
+              await sleep(380);
             }
 
-            await sleep(250);
+            await sleep(280);
             return sel.value === targetOpt.value;
           }
         }
@@ -537,14 +533,14 @@ export function setup(ctx) {
 
     const beforeNodes = new Set(document.querySelectorAll("*"));
     triggerNativeTap(trigger);
-    await sleep(300);
+    await sleep(320);
 
     const ok = await pickFromOpenedSheet([presetName], beforeNodes, trigger);
-    if (ok) await sleep(350);
+    if (ok) await sleep(380);
     return ok;
   }
 
-  // 3) 요약 전용 연결 프로필 전환
+  // 요약 전용 연결 프로필 전환
   async function switchSummaryProfile(profileName, profileModel) {
     if (!profileName || !profileName.trim()) return null;
     const tabOk = await clickSettingsTopTab("요약");
@@ -629,6 +625,7 @@ export function setup(ctx) {
     return await pickFromOpenedSheet([profileName, profileModel], beforeNodes, trigger);
   }
 
+  // 역순 적용: 1) 요약 모델 -> 2) 대화 모델 -> 3) 프리셋
   async function applyCharacterRule(displayTitle, rule) {
     if (!rule || (!rule.chatProfileName && !rule.presetName && !rule.summaryProfileName)) return;
     if (isApplying) return;
@@ -640,26 +637,35 @@ export function setup(ctx) {
       const status = [];
       let openedByUs = false;
 
+      // 1단계: 요약 모델
+      if (rule.summaryProfileName) {
+        if (!openedByUs) {
+          openedByUs = await ensureSettingsModalOpen();
+        }
+        const okSum = await switchSummaryProfile(rule.summaryProfileName, rule.summaryProfileModel || "");
+        status.push(`요약:${okSum ? rule.summaryProfileName : "실패"}`);
+      }
+
+      // 2단계: 대화 모델
       if (rule.chatProfileName) {
-        const chatRes = await switchChatProfile(rule.chatProfileName, rule.chatProfileModel || "", profiles);
+        const chatRes = await switchChatProfile(
+          rule.chatProfileName,
+          rule.chatProfileModel || "",
+          profiles,
+          openedByUs || isSettingsDrawerOpen()
+        );
         if (chatRes.openedModal) openedByUs = true;
         status.push(`대화:${chatRes.ok ? rule.chatProfileName : "실패"}`);
       }
 
-      if (rule.presetName || rule.summaryProfileName) {
+      // 3단계: 프리셋 (가장 마지막에 적용 후 상태 저장 여유 대기)
+      if (rule.presetName) {
         if (!openedByUs) {
           openedByUs = await ensureSettingsModalOpen();
         }
-
-        if (rule.presetName) {
-          const okPreset = await switchLoomPreset(rule.presetName);
-          status.push(`프리셋:${okPreset ? rule.presetName : "실패"}`);
-        }
-
-        if (rule.summaryProfileName) {
-          const okSum = await switchSummaryProfile(rule.summaryProfileName, rule.summaryProfileModel || "");
-          status.push(`요약:${okSum ? rule.summaryProfileName : "실패"}`);
-        }
+        const okPreset = await switchLoomPreset(rule.presetName);
+        status.push(`프리셋:${okPreset ? rule.presetName : "실패"}`);
+        await sleep(400);
       }
 
       // 설정 저장 완료 대기 후 창 닫기
@@ -855,7 +861,7 @@ export function setup(ctx) {
         </div>
 
         <div style="font-size:12px; color:#9ca3af; line-height:1.45;">
-          캐릭터 채팅방에 들어가면 지정된 <b>대화 모델 · 프리셋 · 요약 모델</b>로 자동 전환됩니다.
+          캐릭터 채팅방에 들어가면 지정된 <b>요약 모델 · 대화 모델 · 프리셋</b> 순으로 자동 전환됩니다.
         </div>
 
         <!-- 1. 캐릭터별 개별 등록 -->
@@ -960,7 +966,7 @@ export function setup(ctx) {
           <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
             <span style="font-weight:700; color:#ddd6fe;">${rule.charName}</span>
             <span style="font-size:11px; color:#9ca3af;">
-              모델: ${rule.chatProfileName || "-"} · 프리셋: ${rule.presetName || "-"} · 요약: ${rule.summaryProfileName || "-"}
+              요약: ${rule.summaryProfileName || "-"} · 모델: ${rule.chatProfileName || "-"} · 프리셋: ${rule.presetName || "-"}
             </span>
           </div>
           <div style="display:flex; gap:5px; flex-shrink:0;">
