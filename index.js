@@ -68,27 +68,37 @@ export function setup(ctx) {
   const norm = (s) => (s || "").replace(/\s+/g, "").toLowerCase();
 
   async function getProfilesSafe() {
-    let apiList = null;
-    if (typeof ctx.connections?.list === "function") {
-      try {
-        apiList = await Promise.race([
-          ctx.connections.list(),
-          new Promise((resolve) => setTimeout(() => resolve(null), 1200))
-        ]);
-      } catch (_) {}
-    }
-
-    if (Array.isArray(apiList) && apiList.length > 0) {
-      try {
-        localStorage.setItem(CACHE_PROFILES_KEY, JSON.stringify(apiList));
-      } catch (_) {}
-      return apiList;
-    }
-
+    // 캐시가 있으면 즉시 반환하고 백그라운드에서 최신화
+    let cachedList = null;
     try {
       const cached = JSON.parse(localStorage.getItem(CACHE_PROFILES_KEY) || "[]");
-      if (Array.isArray(cached) && cached.length > 0) return cached;
+      if (Array.isArray(cached) && cached.length > 0) cachedList = cached;
     } catch (_) {}
+
+    if (typeof ctx.connections?.list === "function") {
+      const fetchPromise = ctx.connections.list().then((apiList) => {
+        if (Array.isArray(apiList) && apiList.length > 0) {
+          try {
+            localStorage.setItem(CACHE_PROFILES_KEY, JSON.stringify(apiList));
+          } catch (_) {}
+          return apiList;
+        }
+        return null;
+      }).catch(() => null);
+
+      if (cachedList) {
+        void fetchPromise;
+        return cachedList;
+      }
+
+      const apiList = await Promise.race([
+        fetchPromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), 800))
+      ]);
+      if (apiList) return apiList;
+    }
+
+    if (cachedList) return cachedList;
 
     const scanned = [];
     try {
@@ -115,7 +125,35 @@ export function setup(ctx) {
     return scanned;
   }
 
-  async function getCurrentCharacter() {
+  // 상단 헤더 DOM에서 캐릭터 이름을 0ms 만에 즉시 추출
+  function getHeaderCharacterNameFast() {
+    const headerLeaves = Array.from(document.querySelectorAll("header span, header div, header h1, header h2, nav span, div")).filter((el) => {
+      if (el.closest("#spindle-cs-overlay, #spindle-cs-btn")) return false;
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || "").trim();
+      if (t.length < 1 || t.length > 30) return false;
+      const r = el.getBoundingClientRect();
+      return (
+        r.top >= 4 &&
+        r.top <= 52 &&
+        r.left >= 28 &&
+        r.left <= window.innerWidth * 0.55
+      );
+    });
+    if (headerLeaves.length > 0) {
+      headerLeaves.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      return (headerLeaves[0].textContent || "").trim();
+    }
+    return "";
+  }
+
+  // 채팅방 진입 시 지연 없이 즉시 캐릭터 식별 (헤더 DOM 우선 + 짧은 API 보조)
+  async function getCurrentCharacter(fastMode = false) {
+    const domName = getHeaderCharacterNameFast();
+    if (fastMode && domName) {
+      return { charId: "", charName: domName };
+    }
+
     let charId = "";
     let charName = "";
 
@@ -123,7 +161,7 @@ export function setup(ctx) {
       try {
         const active = await Promise.race([
           ctx.state.get("chat.active"),
-          new Promise((resolve) => setTimeout(() => resolve(null), 900))
+          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 250 : 900))
         ]);
         if (active) {
           charId = active.characterId || active.character_id || "";
@@ -136,31 +174,14 @@ export function setup(ctx) {
       try {
         const ch = await Promise.race([
           ctx.characters.get(charId),
-          new Promise((resolve) => setTimeout(() => resolve(null), 800))
+          new Promise((resolve) => setTimeout(() => resolve(null), fastMode ? 250 : 800))
         ]);
         if (ch?.name) charName = ch.name;
       } catch (_) {}
     }
 
-    if (!charName) {
-      const headerLeaves = Array.from(document.querySelectorAll("*")).filter((el) => {
-        if (el.closest("#spindle-cs-overlay, #spindle-cs-btn")) return false;
-        if (el.children.length > 0) return false;
-        const r = el.getBoundingClientRect();
-        const t = (el.textContent || "").trim();
-        return (
-          t.length >= 1 &&
-          t.length <= 30 &&
-          r.top >= 4 &&
-          r.top <= 52 &&
-          r.left >= 28 &&
-          r.left <= window.innerWidth * 0.55
-        );
-      });
-      if (headerLeaves.length > 0) {
-        headerLeaves.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-        charName = (headerLeaves[0].textContent || "").trim();
-      }
+    if (!charName && domName) {
+      charName = domName;
     }
 
     return { charId, charName };
@@ -410,7 +431,6 @@ export function setup(ctx) {
         }
       }
 
-      // 1순위: 새로 생긴 노드([role="option"], 팝업/드롭다운/모달 항목) 중 키워드 일치
       const newMatches = Array.from(document.querySelectorAll("*")).filter((el) => {
         if (el.closest("#spindle-cs-overlay")) return false;
         if (triggerEl && (el === triggerEl || triggerEl.contains(el))) return false;
@@ -429,7 +449,6 @@ export function setup(ctx) {
         return true;
       }
 
-      // 2순위: 기존 DOM이라도 [role="option"]이거나 팝오버/리스트박스 내에 있는 항목
       const optionMatches = Array.from(
         document.querySelectorAll("[role='option'], [role='listbox'] *, [data-radix-popper-content-wrapper] *")
       ).filter((el) => {
@@ -563,7 +582,6 @@ export function setup(ctx) {
     return ok;
   }
 
-  // 요약 전용 연결 프로필 전환 (라벨/드롭다운 탐색 및 매칭 강화)
   async function switchSummaryProfile(profileName, profileModel) {
     if (!profileName || !profileName.trim()) return null;
     const tabOk = await clickSettingsTopTab("요약");
@@ -597,7 +615,6 @@ export function setup(ctx) {
     }
 
     for (let attempt = 0; attempt < 7; attempt++) {
-      // 1) 네이티브 <select> 확인
       const selects = Array.from(document.querySelectorAll("select")).filter(
         (s) => !s.closest("#spindle-cs-overlay")
       );
@@ -614,7 +631,6 @@ export function setup(ctx) {
         }
       }
 
-      // 2) 라벨 아래 드롭다운/버튼 트리거 찾기
       const lbl = findSummaryLabel();
       if (lbl) {
         lbl.scrollIntoView?.({ block: "center", inline: "nearest" });
@@ -677,7 +693,6 @@ export function setup(ctx) {
     return false;
   }
 
-  // 역순 적용: 1) 요약 모델 -> 2) 대화 모델 -> 3) 프리셋
   async function applyCharacterRule(displayTitle, rule) {
     if (!rule || (!rule.chatProfileName && !rule.presetName && !rule.summaryProfileName)) return;
     if (isApplying) return;
@@ -689,7 +704,6 @@ export function setup(ctx) {
       const status = [];
       let openedByUs = false;
 
-      // 1단계: 요약 모델
       if (rule.summaryProfileName) {
         if (!openedByUs) {
           openedByUs = await ensureSettingsModalOpen();
@@ -699,7 +713,6 @@ export function setup(ctx) {
         await sleep(200);
       }
 
-      // 2단계: 대화 모델
       if (rule.chatProfileName) {
         const chatRes = await switchChatProfile(
           rule.chatProfileName,
@@ -711,7 +724,6 @@ export function setup(ctx) {
         status.push(`대화:${chatRes.ok ? rule.chatProfileName : "실패"}`);
       }
 
-      // 3단계: 프리셋 (가장 마지막에 적용 후 상태 저장 여유 대기)
       if (rule.presetName) {
         if (!openedByUs) {
           openedByUs = await ensureSettingsModalOpen();
@@ -747,11 +759,16 @@ export function setup(ctx) {
     }
   }
 
+  // 채팅방 진입 즉시 캐릭터 감지 및 적용 (대기 시간 제거)
   async function watchCharacterChange() {
     if (isApplying) return;
-    if (!getBottomTextarea()) return;
+    if (!getBottomTextarea()) {
+      // 채팅방을 나가면 다음 재진입 시 다시 감지되도록 초기화
+      lastAppliedCharKey = "";
+      return;
+    }
 
-    const { charId, charName } = await getCurrentCharacter();
+    const { charId, charName } = await getCurrentCharacter(true);
     const key = charId || norm(charName);
     if (!key || key === lastAppliedCharKey) return;
     lastAppliedCharKey = key;
@@ -915,7 +932,6 @@ export function setup(ctx) {
           캐릭터 채팅방에 들어가면 지정된 <b>요약 모델 · 대화 모델 · 프리셋</b> 순으로 자동 전환됩니다.
         </div>
 
-        <!-- 1. 캐릭터별 개별 등록 -->
         <div class="scs-box" style="border-color: rgba(139,92,246,0.35);">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span style="font-size:13px; font-weight:700; color:#c4b5fd;">캐릭터 규칙 추가 / 수정</span>
@@ -942,13 +958,11 @@ export function setup(ctx) {
           </button>
         </div>
 
-        <!-- 2. 등록된 캐릭터 목록 -->
         <div class="scs-box">
           <span style="font-size:12.5px; font-weight:700; color:#e5e7eb;">등록된 캐릭터 목록</span>
           <div id="scs-char-list" style="display:flex; flex-direction:column; gap:6px;"></div>
         </div>
 
-        <!-- 3. 미등록 캐릭터 입장 시 기본값 -->
         <div class="scs-box">
           <span style="font-size:12.5px; font-weight:700; color:#d1d5db;">기본값 (미등록 캐릭터 입장 시 자동 복귀)</span>
           <span class="scs-lbl">기본 대화 모델</span>
@@ -991,7 +1005,7 @@ export function setup(ctx) {
     });
 
     overlay.querySelector("#scs-fill-cur-char").addEventListener("click", async () => {
-      const { charId, charName } = await getCurrentCharacter();
+      const { charId, charName } = await getCurrentCharacter(false);
       if (!charName && !charId) {
         showToast("채팅방 안에서 눌러주세요.");
         return;
@@ -1095,7 +1109,7 @@ export function setup(ctx) {
 
     overlay._refresh = async () => {
       const profiles = await getProfilesSafe();
-      const { charId, charName } = await getCurrentCharacter();
+      const { charId, charName } = await getCurrentCharacter(false);
 
       const buildOptions = (selectedName, emptyLabel, allowManual = true) => {
         let html = `<option value="">${emptyLabel}</option>`;
@@ -1257,15 +1271,18 @@ export function setup(ctx) {
 
   let timer = null;
   const observer = new MutationObserver(() => {
+    // 채팅방 진입 즉시 캐릭터 변경 감지 실행
+    void watchCharacterChange();
     clearTimeout(timer);
-    timer = setTimeout(injectIntoTopHeader, 160);
+    timer = setTimeout(injectIntoTopHeader, 80);
   });
 
   const pollTimer = setInterval(() => {
     void watchCharacterChange();
-  }, 600);
+  }, 250);
 
   injectIntoTopHeader();
+  void watchCharacterChange();
   observer.observe(document.body, { childList: true, subtree: true });
 
   window.__spindleCharSwitcherCleanup = () => {
